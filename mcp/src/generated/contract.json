@@ -1,0 +1,2317 @@
+{
+  "basePath": "/v1",
+  "operations": [
+    {
+      "name": "uploadFile",
+      "method": "POST",
+      "path": "/files",
+      "title": "Upload a PDF",
+      "description": "Store a PDF as a File. Send raw PDF bytes (up to 500,000,000 bytes), or application/json with a url (up to\n2,000,000,000 downloaded bytes). URL imports download synchronously before this response.\nUploading starts no OCR, and the API does\nnot read the document: it answers with the File `inspecting`, and a document worker then makes\nit `available` or `rejected` (see File). Poll getFile until it leaves `inspecting`.\n\nFiles expire 24 hours after upload or 24 hours after the last Job finishes, whichever is later.\nThere is no persistence option. Hosted Results expire 24 hours after their Job finishes.\n\nFor parallel application/octet-stream uploads, start with an empty POST and\nContent-Range: bytes */TOTAL. Use the returned upload_id as Upload-Id on every part.\nSend up to four ranges concurrently, aligned to 32,000,000 bytes and exactly that size\nexcept for the tail. Any part can finish last and return 201 with the File.\nFor sequential uploads, send the first range without Upload-Id, then continue using the\nreturned ID. Each part is at most 32,000,000 bytes. In both modes a 202 next_offset\nacknowledges the exclusive end of that request's range, zero for initialization.\nUse the same identity throughout. The whole PDF counts against the direct limit.\nRestart from zero after interruption, API restart or expiry (default ten minutes total).\n\nRefused before the body is read: an unsupported Content-Type (415), a missing\nContent-Length for raw PDFs (411), or a length over the direct upload limit (413). Bytes\nthat are not a readable PDF are accepted here and the File becomes `rejected`. No query\nparameter is accepted.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Absolute path of a local PDF, up to 500 MB."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "minLength": 1,
+            "maxLength": 8192,
+            "pattern": "^https?://",
+            "description": "Public HTTP(S) source or a signed URL in the configured Store bucket. Credentials and fragments are refused; redirects are revalidated. URL JSON is at most 16 KiB."
+          }
+        },
+        "required": [],
+        "oneOf": [
+          {
+            "required": [
+              "file_path"
+            ]
+          },
+          {
+            "required": [
+              "url"
+            ]
+          }
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "file-or-url",
+        "mediaType": "application/pdf",
+        "input": "file_path",
+        "urlInput": "url",
+        "partSize": 32000000
+      }
+    },
+    {
+      "name": "getFile",
+      "method": "GET",
+      "path": "/files/{file_id}",
+      "title": "Read a File",
+      "description": "The File and its state. Poll it after uploadFile until it is `available` or `rejected`. While `storage_retry` is set, a document worker could not access the stored original and inspection is retried until `storage_retry.deadline`; keep polling and do not upload again. If it becomes `rejected` with `storage_unavailable` or `inspection_failed`, upload the same document again later; for `invalid_document` or `document_limit_exceeded`, fix or split the document first.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          }
+        },
+        "required": [
+          "file_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "file_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "createParseJob",
+      "method": "POST",
+      "path": "/parse",
+      "title": "Parse a File",
+      "description": "Start a Parse job that recognizes text and document layout of an `available` File with the selected\nOCR Profile (`sonic-flash` or `sonic-gold`). Files of up to 1000 pages are processed on one worker.\nLarger files use available workers. Page ranges are balanced across their available OCR slots, with\nChunks of at most `chunk_pages` pages (default and maximum ceiling 5000).\nEach Chunk uses one OCR pipeline; separate Jobs and Chunks may run concurrently.\nEvery Parse job produces `document.txt` (`text/plain`) and `document.json` (`application/json`,\nincluding ordered 9-class layout `blocks` per page: `text`, `heading`, `section_heading`, `header`,\n`footer`, `page_number`, `figure`, `table`, `key_value`). Include `markdown` in `export` (such as\n`[\"txt\", \"json\", \"markdown\"]` or `[\"markdown\"]`) to also produce layout-aware `document.md`\n(`text/markdown`). Poll getJob with the returned status link.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          },
+          "chunk_pages": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "default": 5000,
+            "description": "Chunk size, the most pages in one Chunk. 1 processes each page as its own Chunk."
+          },
+          "profile": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The Profile to run. Omitted, the Tenant's default. Shipped Profiles are `sonic-flash` (Sonic Flash) and `sonic-gold` (Sonic Gold).",
+            "examples": [
+              "sonic-flash",
+              "sonic-gold"
+            ]
+          },
+          "result_destination": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "prefix",
+              "fields"
+            ],
+            "description": "S3-compatible presigned POST grant for all final Results. The policy must allow keys starting with prefix. A single-object presigned PUT URL cannot authorize a folder. Grant expiry must cover queueing, processing and retries. Credentials are not returned in receipts or status.",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": 8192,
+                "pattern": "^https?://",
+                "description": "Bucket POST endpoint without a query, fragment or URL credentials. Public addresses or a bucket on the configured Store endpoint only; redirects are refused."
+              },
+              "prefix": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Relative object-key folder. A trailing slash is added. Results use prefix/job_id/generation/transfer-id/document.txt, document.json, and (when markdown is exported) document.md. Traversal is refused."
+              },
+              "fields": {
+                "type": "object",
+                "maxProperties": 32,
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "description": "Signed form fields from the storage provider, including policy and SigV4 fields. SonicDocs sets key and file for each Result. No redirect fields. Field names are read without regard to ASCII case, so two that differ only in case are refused."
+              }
+            }
+          },
+          "export": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "txt",
+                "json",
+                "markdown"
+              ]
+            },
+            "description": "Result formats to produce (`txt`, `json`, `markdown`). Every Parse job produces `document.txt` (`text/plain`) and `document.json` (`application/json`, with per-page 9-class layout `blocks`); including `markdown` (for example `[\"txt\", \"json\", \"markdown\"]` or `[\"markdown\"]`) also produces layout-aware `document.md` (`text/markdown`)."
+          },
+          "bates": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "detect",
+                  "stamp",
+                  "detect_and_stamp"
+                ]
+              },
+              "sequence_id": {
+                "type": "string",
+                "pattern": "^bseq_[A-Za-z0-9]{8,64}$",
+                "description": "Identifier of a Tenant-scoped Bates sequence."
+              },
+              "detect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "pattern_hint": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "regions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 6,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "top_left",
+                        "top_center",
+                        "top_right",
+                        "bottom_left",
+                        "bottom_center",
+                        "bottom_right"
+                      ]
+                    }
+                  },
+                  "strip_from_text": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              },
+              "stamp": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "prefix": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "start": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "digits": {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 10
+                  },
+                  "suffix": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "placement": {
+                    "type": "string",
+                    "enum": [
+                      "top_left",
+                      "top_center",
+                      "top_right",
+                      "bottom_left",
+                      "bottom_center",
+                      "bottom_right"
+                    ]
+                  },
+                  "collision_policy": {
+                    "type": "string",
+                    "enum": [
+                      "expand_margin",
+                      "knockout_box",
+                      "overlay"
+                    ]
+                  },
+                  "style": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "font": {
+                        "type": "string",
+                        "enum": [
+                          "helvetica",
+                          "courier",
+                          "times"
+                        ]
+                      },
+                      "size_pt": {
+                        "type": "number",
+                        "minimum": 6,
+                        "maximum": 18
+                      },
+                      "color": {
+                        "type": "string",
+                        "pattern": "^#[0-9A-Fa-f]{6}$"
+                      },
+                      "margin_pt": {
+                        "type": "number",
+                        "minimum": 6,
+                        "maximum": 72
+                      }
+                    }
+                  },
+                  "endorsements": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "placement",
+                        "text"
+                      ],
+                      "properties": {
+                        "placement": {
+                          "type": "string",
+                          "enum": [
+                            "top_left",
+                            "top_center",
+                            "top_right",
+                            "bottom_left",
+                            "bottom_center",
+                            "bottom_right"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        },
+                        "color": {
+                          "type": "string",
+                          "pattern": "^#[0-9A-Fa-f]{6}$"
+                        },
+                        "size_pt": {
+                          "type": "number",
+                          "minimum": 6,
+                          "maximum": 18
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "load_files": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "required": [
+          "file_id"
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "file_id",
+          "chunk_pages",
+          "profile",
+          "result_destination",
+          "export",
+          "bates"
+        ]
+      }
+    },
+    {
+      "name": "createClassifyJob",
+      "method": "POST",
+      "path": "/classify",
+      "title": "Classify a File",
+      "description": "Start a Job that chooses which one of your Categories an `available` File is, without parsing\nit. Poll getJob with the returned status link until `succeeded`, `failed` or `cancelled`; a\n`succeeded` Job carries the Classification inline in `classify.classification`.\n\nA Criterion is a natural-language statement about what a document of that Category shows.\nThe model judges each `high` (holds) or `low`, and names one winning Category. A Category\nconfidence is the share of that Category's Criteria judged to hold. It is not a probability,\naccuracy or likelihood of being right: with one Criterion it can only be 0 or 1, and a wrong\nwinner can score 1.0. The API always names a winner and sets no threshold. An example review\nrule to apply yourself: send the document to review when the winner has no Criteria, its\nCategory confidence is below 0.7, or another Category's is at least as high.\n\nAdd a catch-all Category, give several independent, observable Criteria and, for forms, a\nCriterion saying what makes one filled in rather than blank.\n\nOnly pages 1 to the lesser of 5 and the page count are used: their images and text layer are\nsent to the model provider, restricted to endpoints that retain nothing and collect no data.\nUsage is recorded only when the Job succeeds, for those pages, at USD 0.0025 a page by default.\nEach accepted request is a new Job.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          },
+          "classification_schema": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "category"
+              ],
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^\\S(.*\\S)?$",
+                  "description": "No leading or trailing whitespace and no control characters."
+                },
+                "criteria": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "pattern": "^\\S(.*\\S)?$",
+                    "description": "A natural-language statement. No leading or trailing whitespace and no control characters."
+                  },
+                  "description": "What a document of this Category shows. Optional; a Category without Criteria has no Category confidence."
+                }
+              }
+            },
+            "description": "The Categories to choose from, with distinct names. A catch-all such as `other` keeps a document that fits none from being forced into one."
+          }
+        },
+        "required": [
+          "file_id",
+          "classification_schema"
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "file_id",
+          "classification_schema"
+        ]
+      }
+    },
+    {
+      "name": "createExtractJob",
+      "method": "POST",
+      "path": "/extract",
+      "title": "Extract structured data from a document",
+      "description": "Extract schema-guided or prompt-guided JSON through a durable Job. The worker runs OCR (or reuses a succeeded Parse result), extracts and validates values, and verifies source citations. Poll getJob; succeeded Jobs expose extract.result and usage inline. Every page is charged only once on success: $0.015 standard or $0.02 deep, subject to Tenant rates. No separate Parse charge.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          },
+          "input": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 20,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^jobid://"
+                }
+              }
+            ],
+            "description": "A File ID, sonicdocs://File ID, jobid:// Parse reference, or up to 20 distinct Parse references combined in order. The first source File must still be available."
+          },
+          "instructions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schema": {
+                "type": "object",
+                "description": "JSON Schema for the object to extract. Up to 100 named fields and 12 levels. Every declared field is returned, closed objects by default. Missing scalar evidence returns null. Local and remote references are rejected."
+              },
+              "system_prompt": {
+                "type": "string",
+                "maxLength": 16000,
+                "description": "Document-level extraction guidance. Required and nonempty if no schema is provided."
+              }
+            }
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "citations": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "numerical_confidence": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              },
+              "array_extract": {
+                "type": "boolean",
+                "default": false,
+                "description": "Extract each page, then concatenate arrays in source order; requires a top-level array."
+              },
+              "deep_extract": {
+                "type": "boolean",
+                "default": false,
+                "description": "Extract and review each page in two passes, then merge. $0.02 per processed page."
+              },
+              "include_images": {
+                "type": "boolean",
+                "description": "Include rendered pages alongside OCR. Defaults to true for File inputs and false for reused Parse results. Only File inputs support true."
+              }
+            }
+          },
+          "parsing": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "profile": {
+                "type": "string",
+                "description": "Authorized OCR profile (`sonic-flash` or `sonic-gold`). Defaults to the Tenant default. Ignored for reused Parse text."
+              },
+              "page_range": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start",
+                  "end"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "description": "Inclusive source pages, at most 500; both bounds must exist in the document."
+              }
+            }
+          }
+        },
+        "required": [
+          "instructions"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "file_id"
+            ]
+          },
+          {
+            "required": [
+              "input"
+            ]
+          }
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "file_id",
+          "input",
+          "instructions",
+          "settings",
+          "parsing"
+        ]
+      }
+    },
+    {
+      "name": "createRedactJob",
+      "method": "POST",
+      "path": "/redact",
+      "title": "Detect and optionally burn high-security PDF redactions",
+      "description": "Start a durable Redaction Job over an available PDF File (`file_id`) or succeeded Parse Job\n(`input: \"jobid://job_...\"`). Runs Pass-0 deterministic checksummed detectors + unanchored\nPass-2 contextual evaluation (and optional Pass-3 adversarial re-ID audit under `assurance:\nmaximum`). In `mode: \"propose\"`, stops after detection and publishes `proposal.json` for\nhuman review. In `mode: \"apply\"` (default), executes Pass-4 `high_security_flattened`\n300-DPI raster burn-in and mandatory post-redaction forensic verification, publishing\n`redacted.pdf`, `redaction_report.json`, `exemption_log.csv`, `redacted.txt`, and\n`redacted.json`.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          },
+          "input": {
+            "type": "string",
+            "description": "File ID (`file_...`) or succeeded Parse Job reference (`jobid://job_...`)."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "propose"
+            ],
+            "default": "apply"
+          },
+          "policy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "presets": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "hipaa_safe_harbor",
+                    "legal_discovery",
+                    "foia_exemptions",
+                    "gdpr_pii",
+                    "pci_financial"
+                  ]
+                },
+                "default": [
+                  "hipaa_safe_harbor"
+                ]
+              },
+              "rules": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "category",
+                    "action"
+                  ],
+                  "properties": {
+                    "category": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "redact",
+                        "review",
+                        "keep"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "description": {
+                      "type": "string",
+                      "maxLength": 500
+                    },
+                    "fill_color": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$",
+                      "default": "#000000"
+                    }
+                  }
+                }
+              },
+              "instructions": {
+                "type": "string",
+                "maxLength": 8000
+              },
+              "deny_terms": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "allow_terms": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "visual": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "signatures": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "faces": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "barcodes_qr": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "stamps": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "assurance": {
+                "type": "string",
+                "enum": [
+                  "standard",
+                  "maximum"
+                ],
+                "default": "standard"
+              },
+              "on_review_required": {
+                "type": "string",
+                "enum": [
+                  "redact",
+                  "fail_for_review",
+                  "keep"
+                ],
+                "default": "redact"
+              },
+              "security_mode": {
+                "type": "string",
+                "enum": [
+                  "high_security_flattened"
+                ],
+                "default": "high_security_flattened"
+              },
+              "searchable_ocr": {
+                "type": "boolean",
+                "default": true
+              },
+              "render_dpi": {
+                "type": "integer",
+                "enum": [
+                  200,
+                  300
+                ],
+                "default": 300
+              },
+              "show_labels": {
+                "type": "boolean",
+                "default": true
+              }
+            }
+          },
+          "parsing": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "profile": {
+                "type": "string",
+                "enum": [
+                  "sonic-flash",
+                  "sonic-gold"
+                ]
+              },
+              "page_range": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start",
+                  "end"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          },
+          "result_destination": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "prefix",
+              "fields"
+            ],
+            "description": "S3-compatible presigned POST grant for all final Results. The policy must allow keys starting with prefix. A single-object presigned PUT URL cannot authorize a folder. Grant expiry must cover queueing, processing and retries. Credentials are not returned in receipts or status.",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": 8192,
+                "pattern": "^https?://",
+                "description": "Bucket POST endpoint without a query, fragment or URL credentials. Public addresses or a bucket on the configured Store endpoint only; redirects are refused."
+              },
+              "prefix": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Relative object-key folder. A trailing slash is added. Results use prefix/job_id/generation/transfer-id/document.txt, document.json, and (when markdown is exported) document.md. Traversal is refused."
+              },
+              "fields": {
+                "type": "object",
+                "maxProperties": 32,
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "description": "Signed form fields from the storage provider, including policy and SigV4 fields. SonicDocs sets key and file for each Result. No redirect fields. Field names are read without regard to ASCII case, so two that differ only in case are refused."
+              }
+            }
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "file_id"
+            ]
+          },
+          {
+            "required": [
+              "input"
+            ]
+          }
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "file_id",
+          "input",
+          "mode",
+          "policy",
+          "settings",
+          "parsing",
+          "result_destination"
+        ]
+      }
+    },
+    {
+      "name": "applyRedactJob",
+      "method": "POST",
+      "path": "/redact/apply",
+      "title": "Burn high-security flattened redactions from a proposal or manual boxes",
+      "description": "Execute deterministic Pass-4 `high_security_flattened` raster burn-in and mandatory\npost-redaction forensic verification from either a succeeded `proposal_job_id` + reviewer\npatch (`reject_ids`, `approve_ids`, `override_labels`, `add_boxes`), or a standalone\n`file_id` + caller-supplied `add_boxes`. Makes zero LLM calls.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposal_job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          },
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          },
+          "reject_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "approve_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "override_labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          "add_boxes": {
+            "type": "array",
+            "maxItems": 5000,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "page",
+                "bbox"
+              ],
+              "properties": {
+                "page": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "bbox": {
+                  "type": "array",
+                  "minItems": 4,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "category": {
+                  "type": "string",
+                  "default": "manual"
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 32,
+                  "default": "REDACTED"
+                },
+                "fill_color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "default": "#000000"
+                }
+              }
+            }
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "security_mode": {
+                "type": "string",
+                "enum": [
+                  "high_security_flattened"
+                ],
+                "default": "high_security_flattened"
+              },
+              "searchable_ocr": {
+                "type": "boolean",
+                "default": true
+              },
+              "render_dpi": {
+                "type": "integer",
+                "enum": [
+                  200,
+                  300
+                ],
+                "default": 300
+              },
+              "show_labels": {
+                "type": "boolean",
+                "default": true
+              }
+            }
+          },
+          "result_destination": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "prefix",
+              "fields"
+            ],
+            "description": "S3-compatible presigned POST grant for all final Results. The policy must allow keys starting with prefix. A single-object presigned PUT URL cannot authorize a folder. Grant expiry must cover queueing, processing and retries. Credentials are not returned in receipts or status.",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": 8192,
+                "pattern": "^https?://",
+                "description": "Bucket POST endpoint without a query, fragment or URL credentials. Public addresses or a bucket on the configured Store endpoint only; redirects are refused."
+              },
+              "prefix": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Relative object-key folder. A trailing slash is added. Results use prefix/job_id/generation/transfer-id/document.txt, document.json, and (when markdown is exported) document.md. Traversal is refused."
+              },
+              "fields": {
+                "type": "object",
+                "maxProperties": 32,
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "description": "Signed form fields from the storage provider, including policy and SigV4 fields. SonicDocs sets key and file for each Result. No redirect fields. Field names are read without regard to ASCII case, so two that differ only in case are refused."
+              }
+            }
+          }
+        },
+        "required": [],
+        "oneOf": [
+          {
+            "required": [
+              "proposal_job_id"
+            ]
+          },
+          {
+            "required": [
+              "file_id",
+              "add_boxes"
+            ]
+          }
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "proposal_job_id",
+          "file_id",
+          "reject_ids",
+          "approve_ids",
+          "override_labels",
+          "add_boxes",
+          "settings",
+          "result_destination"
+        ]
+      }
+    },
+    {
+      "name": "createBatesJob",
+      "method": "POST",
+      "path": "/bates/stamp",
+      "title": "Stamp Bates numbers across one or more PDFs",
+      "description": "Start a durable Bates numbering Job across one or more ordered `available` Files with continuous\nsequential numbering, optional Endorsements, layout-aware collision handling (`expand_margin`,\n`knockout_box`, `overlay`), optional native slip sheets, and optional OCR/Parse outputs.\nRange numbers are reserved atomically at admission from a saved Bates sequence or inline format.\nStandalone Bates stamping is metered at USD 0.001 per page ($1.00 / 1,000 pages) on success.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "file_id"
+              ],
+              "properties": {
+                "file_id": {
+                  "type": "string",
+                  "pattern": "^file_[A-Za-z0-9]{8,64}$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "slip_sheet_text": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              }
+            }
+          },
+          "sequence_id": {
+            "type": "string",
+            "pattern": "^bseq_[A-Za-z0-9]{8,64}$",
+            "description": "Identifier of a Tenant-scoped Bates sequence."
+          },
+          "stamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "digits": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 10
+              },
+              "suffix": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "placement": {
+                "type": "string",
+                "enum": [
+                  "top_left",
+                  "top_center",
+                  "top_right",
+                  "bottom_left",
+                  "bottom_center",
+                  "bottom_right"
+                ]
+              },
+              "collision_policy": {
+                "type": "string",
+                "enum": [
+                  "expand_margin",
+                  "knockout_box",
+                  "overlay"
+                ]
+              },
+              "style": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "font": {
+                    "type": "string",
+                    "enum": [
+                      "helvetica",
+                      "courier",
+                      "times"
+                    ]
+                  },
+                  "size_pt": {
+                    "type": "number",
+                    "minimum": 6,
+                    "maximum": 18
+                  },
+                  "color": {
+                    "type": "string",
+                    "pattern": "^#[0-9A-Fa-f]{6}$"
+                  },
+                  "margin_pt": {
+                    "type": "number",
+                    "minimum": 6,
+                    "maximum": 72
+                  }
+                }
+              },
+              "endorsements": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "placement",
+                    "text"
+                  ],
+                  "properties": {
+                    "placement": {
+                      "type": "string",
+                      "enum": [
+                        "top_left",
+                        "top_center",
+                        "top_right",
+                        "bottom_left",
+                        "bottom_center",
+                        "bottom_right"
+                      ]
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "color": {
+                      "type": "string",
+                      "pattern": "^#[0-9A-Fa-f]{6}$"
+                    },
+                    "size_pt": {
+                      "type": "number",
+                      "minimum": 6,
+                      "maximum": 18
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "packaging": {
+                "type": "string",
+                "enum": [
+                  "separate_and_zip",
+                  "merged"
+                ],
+                "default": "separate_and_zip"
+              },
+              "include_ocr": {
+                "type": "boolean",
+                "default": false
+              },
+              "profile": {
+                "type": "string",
+                "minLength": 1
+              },
+              "load_files": {
+                "type": "boolean",
+                "default": false
+              },
+              "custodian": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          },
+          "result_destination": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "prefix",
+              "fields"
+            ],
+            "description": "S3-compatible presigned POST grant for all final Results. The policy must allow keys starting with prefix. A single-object presigned PUT URL cannot authorize a folder. Grant expiry must cover queueing, processing and retries. Credentials are not returned in receipts or status.",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": 8192,
+                "pattern": "^https?://",
+                "description": "Bucket POST endpoint without a query, fragment or URL credentials. Public addresses or a bucket on the configured Store endpoint only; redirects are refused."
+              },
+              "prefix": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Relative object-key folder. A trailing slash is added. Results use prefix/job_id/generation/transfer-id/document.txt, document.json, and (when markdown is exported) document.md. Traversal is refused."
+              },
+              "fields": {
+                "type": "object",
+                "maxProperties": 32,
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "description": "Signed form fields from the storage provider, including policy and SigV4 fields. SonicDocs sets key and file for each Result. No redirect fields. Field names are read without regard to ASCII case, so two that differ only in case are refused."
+              }
+            }
+          }
+        },
+        "required": [
+          "files"
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "files",
+          "sequence_id",
+          "stamp",
+          "output",
+          "result_destination"
+        ]
+      }
+    },
+    {
+      "name": "listBatesSequences",
+      "method": "GET",
+      "path": "/bates/sequences",
+      "title": "List Bates sequences",
+      "description": "List the Tenant's Bates sequences, newest first, including `next_number` and stamped page totals.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "include_archived": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": []
+      },
+      "parameters": [
+        {
+          "name": "include_archived",
+          "in": "query"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "createBatesSequence",
+      "method": "POST",
+      "path": "/bates/sequences",
+      "title": "Create a Bates sequence",
+      "description": "Create a Tenant-scoped reusable Bates sequence with a prefix, zero-padded digit width, starting counter and optional default stamp style. Up to 500 active sequences per Tenant.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "prefix": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "suffix": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "digits": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 10
+          },
+          "next_number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "default_stamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "digits": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 10
+              },
+              "suffix": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "placement": {
+                "type": "string",
+                "enum": [
+                  "top_left",
+                  "top_center",
+                  "top_right",
+                  "bottom_left",
+                  "bottom_center",
+                  "bottom_right"
+                ]
+              },
+              "collision_policy": {
+                "type": "string",
+                "enum": [
+                  "expand_margin",
+                  "knockout_box",
+                  "overlay"
+                ]
+              },
+              "style": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "font": {
+                    "type": "string",
+                    "enum": [
+                      "helvetica",
+                      "courier",
+                      "times"
+                    ]
+                  },
+                  "size_pt": {
+                    "type": "number",
+                    "minimum": 6,
+                    "maximum": 18
+                  },
+                  "color": {
+                    "type": "string",
+                    "pattern": "^#[0-9A-Fa-f]{6}$"
+                  },
+                  "margin_pt": {
+                    "type": "number",
+                    "minimum": 6,
+                    "maximum": 72
+                  }
+                }
+              },
+              "endorsements": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "placement",
+                    "text"
+                  ],
+                  "properties": {
+                    "placement": {
+                      "type": "string",
+                      "enum": [
+                        "top_left",
+                        "top_center",
+                        "top_right",
+                        "bottom_left",
+                        "bottom_center",
+                        "bottom_right"
+                      ]
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "color": {
+                      "type": "string",
+                      "pattern": "^#[0-9A-Fa-f]{6}$"
+                    },
+                    "size_pt": {
+                      "type": "number",
+                      "minimum": 6,
+                      "maximum": 18
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "name",
+          "prefix",
+          "suffix",
+          "digits",
+          "next_number",
+          "default_stamp"
+        ]
+      }
+    },
+    {
+      "name": "getBatesSequence",
+      "method": "GET",
+      "path": "/bates/sequences/{sequence_id}",
+      "title": "Read a Bates sequence and its range audit log",
+      "description": "Return a Bates sequence and its immutable, content-free reservation history (`committed`, `reserved`, `voided`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence_id": {
+            "type": "string",
+            "pattern": "^bseq_[A-Za-z0-9]{8,64}$",
+            "description": "Identifier of a Tenant-scoped Bates sequence."
+          }
+        },
+        "required": [
+          "sequence_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "sequence_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "updateBatesSequence",
+      "method": "PATCH",
+      "path": "/bates/sequences/{sequence_id}",
+      "title": "Update or archive a Bates sequence",
+      "description": "Rename a Bates sequence, update its default stamp style, adjust `next_number` (moving downward into a previously issued range requires `allow_overlap: true`), or archive/unarchive it.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sequence_id": {
+            "type": "string",
+            "pattern": "^bseq_[A-Za-z0-9]{8,64}$",
+            "description": "Identifier of a Tenant-scoped Bates sequence."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "next_number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "allow_overlap": {
+            "type": "boolean"
+          },
+          "default_stamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "digits": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 10
+              },
+              "suffix": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "placement": {
+                "type": "string",
+                "enum": [
+                  "top_left",
+                  "top_center",
+                  "top_right",
+                  "bottom_left",
+                  "bottom_center",
+                  "bottom_right"
+                ]
+              },
+              "collision_policy": {
+                "type": "string",
+                "enum": [
+                  "expand_margin",
+                  "knockout_box",
+                  "overlay"
+                ]
+              },
+              "style": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "font": {
+                    "type": "string",
+                    "enum": [
+                      "helvetica",
+                      "courier",
+                      "times"
+                    ]
+                  },
+                  "size_pt": {
+                    "type": "number",
+                    "minimum": 6,
+                    "maximum": 18
+                  },
+                  "color": {
+                    "type": "string",
+                    "pattern": "^#[0-9A-Fa-f]{6}$"
+                  },
+                  "margin_pt": {
+                    "type": "number",
+                    "minimum": 6,
+                    "maximum": 72
+                  }
+                }
+              },
+              "endorsements": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "placement",
+                    "text"
+                  ],
+                  "properties": {
+                    "placement": {
+                      "type": "string",
+                      "enum": [
+                        "top_left",
+                        "top_center",
+                        "top_right",
+                        "bottom_left",
+                        "bottom_center",
+                        "bottom_right"
+                      ]
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "color": {
+                      "type": "string",
+                      "pattern": "^#[0-9A-Fa-f]{6}$"
+                    },
+                    "size_pt": {
+                      "type": "number",
+                      "minimum": 6,
+                      "maximum": 18
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sequence_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "sequence_id",
+          "in": "path"
+        }
+      ],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "name",
+          "next_number",
+          "allow_overlap",
+          "default_stamp",
+          "archived"
+        ]
+      }
+    },
+    {
+      "name": "listJobs",
+      "method": "GET",
+      "path": "/jobs",
+      "title": "List recent Jobs",
+      "description": "Visible Jobs of the caller's Tenant, newest first. Deleted and expired Jobs are omitted. Pass next_cursor as cursor with the same file filter to continue.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^file_[A-Za-z0-9]{8,64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": []
+      },
+      "parameters": [
+        {
+          "name": "file_id",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "cursor",
+          "in": "query"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "getJob",
+      "method": "GET",
+      "path": "/jobs/{job_id}",
+      "title": "Read a Job",
+      "description": "The Job's state and progress, including the Classification or extracted fields when the corresponding Job succeeds. Poll it until `succeeded`, `failed` or `cancelled`; all three are final.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "deleteJob",
+      "method": "DELETE",
+      "path": "/jobs/{job_id}",
+      "title": "Delete a Job",
+      "description": "Hide the Job, its Results and its Classification immediately and schedule removal of its owned data. If no other unexpired, undeleted Job uses the source File, hide it immediately and queue removal of the hosted original and worker caches. Customer-owned objects, downloads and backups are outside this cleanup. Existing signed download URLs may work until object removal or their original 15-minute expiry. A 204 acknowledges logical deletion, not completed physical erasure; offline workers or uncertain uploads keep cleanup pending. Unknown, foreign, expired and already deleted IDs return 204. Takes no body or query.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "cancelJob",
+      "method": "POST",
+      "path": "/jobs/{job_id}/cancel",
+      "title": "Cancel a Job",
+      "description": "End an unfinished Job as cancelled without deleting its source File. Cancellation commits before responding but running native calls may finish and discard their output. Repeating cancellation returns the current cancelled Job without extending retention. A completed or failed Job cannot be cancelled. Takes no body or query.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "listResults",
+      "method": "GET",
+      "path": "/jobs/{job_id}/results",
+      "title": "List a Job's Results",
+      "description": "List the filenames and API links published by a succeeded Parse, Bates, or Redact Job. Parse produces `document.txt`, `document.json` with per-page layout `blocks`, and `document.md` when requested. Use a returned filename with getResult. For Classify and Extract, read inline output (`classify.classification`, or `extract.result` and `extract.usage`) with getJob.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "getResult",
+      "method": "GET",
+      "path": "/jobs/{job_id}/results/{result_name}",
+      "title": "Get a Result download URL or customer object location",
+      "description": "Return the URL of a filename from listResults for a succeeded Parse, Bates, or Redact Job. Parse outputs include `document.txt` (`text/plain`), `document.json` (`application/json`, with per-page `lines`, `words` and 9-class layout `blocks`), or `document.md` (`text/markdown`, when `markdown` was requested in `export`). Without `access` in the response, it is a signed Store GET URL that expires after 15 minutes; download it without your SonicDocs API key, and request a fresh URL when it expires. With `access: customer`, the Job used a customer Result folder and the URL is an unsigned object location that grants no access; read the object with your own storage permissions or your own signed GET URL. The API never downloads the Result payload. Classify and Extract Jobs have no Results (read `classify.classification`, or `extract.result` and `extract.usage`, with getJob).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          },
+          "result_name": {
+            "enum": [
+              "document.txt",
+              "document.json",
+              "document.md",
+              "document.pdf",
+              "bates-log.csv",
+              "bates-manifest.json",
+              "production.zip",
+              "production.dat",
+              "production.opt",
+              "redacted.pdf",
+              "redaction_report.json",
+              "exemption_log.csv",
+              "redacted.txt",
+              "redacted.json",
+              "proposal.json"
+            ],
+            "description": "Published Result filename. Every succeeded parse Job publishes `document.txt` (`text/plain`) and `document.json` (`application/json`, with per-page `lines`, `words` and 9-class layout `blocks`); Jobs with `markdown` in `export` also publish `document.md` (`text/markdown`). Bates stamping Jobs also publish `document.pdf` (or `production.zip`), `bates-log.csv`, `bates-manifest.json`, and optional `production.dat` / `production.opt` load files. Redact publishes `proposal.json` for review or `redacted.pdf` and related artifacts after applying redactions. Choose a filename from listResults."
+          },
+          "preview": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include stored byte size and available page ranges for managed Results."
+          }
+        },
+        "required": [
+          "job_id",
+          "result_name"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path"
+        },
+        {
+          "name": "result_name",
+          "in": "path"
+        },
+        {
+          "name": "preview",
+          "in": "query"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "listJobPages",
+      "method": "GET",
+      "path": "/jobs/{job_id}/pages",
+      "title": "List rendered source page preview URLs and completed chunk OCR previews for a parse Job",
+      "description": "Return short-lived signed inline URLs for rendered source page images uploaded progressively while OCR runs and retained with the Job, along with signed inline URLs for completed OCR chunk JSON outputs overlapping the requested page window while the Job is still running. Pages and recognized chunks become available before OCR completes across the entire document. Jobs written to a customer Result destination do not store SonicDocs page or chunk previews. Classify and extract Jobs have no page previews.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "pattern": "^job_[A-Za-z0-9]{8,64}$"
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1,
+            "description": "First 1-based page number to return."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20,
+            "description": "Maximum number of rendered page entries to return (1 to 50)."
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path"
+        },
+        {
+          "name": "from",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "getUsage",
+      "method": "GET",
+      "path": "/usage/{period}",
+      "title": "Read a month's Usage",
+      "description": "The pages and amounts recorded for the Tenant this month or last month, by product. Usage is recorded when a Job succeeds and counts in the month of that instant. Amounts use the prices recorded when each Job succeeded, include succeeded Jobs since deleted, and are not an invoice, a balance or a sum due. A Job that failed or was cancelled records no Usage.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "current",
+              "previous"
+            ],
+            "description": "`current` is the UTC calendar month containing the read; `previous` is the month before it."
+          }
+        },
+        "required": [
+          "period"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "period",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "getUsageRange",
+      "method": "GET",
+      "path": "/usage/{start_date}/{end_date}",
+      "title": "Read the Usage of a range of dates",
+      "description": "The pages and amounts recorded for the Tenant in a range of UTC dates, by product: from 00:00:00 UTC on `start_date`, included, to 00:00:00 UTC on the day after `end_date`, excluded. A range holds 1 to 366 dates. Usage is recorded when a Job succeeds and counts on the date of that instant. Amounts use the prices recorded when each Job succeeded, include succeeded Jobs since deleted, and are not an invoice, a balance or a sum due. A Job that failed or was cancelled records no Usage. Dates after today are accepted and hold nothing.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "The first UTC date, included."
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "The last UTC date, included; not before `start_date`, and at most 365 dates after it."
+          }
+        },
+        "required": [
+          "start_date",
+          "end_date"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "start_date",
+          "in": "path"
+        },
+        {
+          "name": "end_date",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "listUsageJobs",
+      "method": "GET",
+      "path": "/usage/{start_date}/{end_date}/jobs/{cursor}",
+      "title": "List the Jobs submitted in a range of dates",
+      "description": "The Tenant's Jobs submitted in a range of UTC dates, as `getUsageRange` bounds it, newest first, at most 10 a page. A Job is listed while `getJob` finds it: deleted and expired Jobs are not. `total` counts every listed Job of the dates, and `offset` those that precede this page's rows, both as of this read. Follow `next_cursor` for the next page; a Job submitted meanwhile does not shift or repeat a row on later pages.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "The first UTC date, included."
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "The last UTC date, included; not before `start_date`, and at most 365 dates after it."
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "`first` for the first page, or the `next_cursor` of an earlier answer for the same dates."
+          }
+        },
+        "required": [
+          "start_date",
+          "end_date",
+          "cursor"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "start_date",
+          "in": "path"
+        },
+        {
+          "name": "end_date",
+          "in": "path"
+        },
+        {
+          "name": "cursor",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "listWebhooks",
+      "method": "GET",
+      "path": "/webhooks",
+      "title": "List Webhook endpoints",
+      "description": "List every Webhook endpoint configured for your Tenant, newest first. Signing secrets are never returned here.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "parameters": [],
+      "body": null
+    },
+    {
+      "name": "createWebhook",
+      "method": "POST",
+      "path": "/webhooks",
+      "title": "Create a Webhook endpoint",
+      "description": "Register a public HTTPS Webhook endpoint for your Tenant (up to 10 endpoints). The `signing_secret` (`whsec_...`) is returned only in this response; store it immediately to verify Standard Webhooks signatures.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048,
+            "description": "Public HTTPS destination URL (no credentials or fragment)."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "event_types": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "job.succeeded",
+                "job.failed",
+                "job.cancelled"
+              ],
+              "description": "Subscribable terminal Job event types."
+            },
+            "description": "Defaults to `[\"job.succeeded\", \"job.failed\", \"job.cancelled\"]`."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "parameters": [],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "url",
+          "description",
+          "event_types",
+          "enabled"
+        ]
+      }
+    },
+    {
+      "name": "getWebhook",
+      "method": "GET",
+      "path": "/webhooks/{webhook_id}",
+      "title": "Read a Webhook endpoint",
+      "description": "Return metadata for one Webhook endpoint belonging to your Tenant.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "updateWebhook",
+      "method": "PATCH",
+      "path": "/webhooks/{webhook_id}",
+      "title": "Update a Webhook endpoint",
+      "description": "Update the destination URL, description, subscribed event types, or enabled state of a Webhook endpoint.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "event_types": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "job.succeeded",
+                "job.failed",
+                "job.cancelled"
+              ],
+              "description": "Subscribable terminal Job event types."
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        }
+      ],
+      "body": {
+        "kind": "json",
+        "mediaType": "application/json",
+        "properties": [
+          "url",
+          "description",
+          "event_types",
+          "enabled"
+        ]
+      }
+    },
+    {
+      "name": "deleteWebhook",
+      "method": "DELETE",
+      "path": "/webhooks/{webhook_id}",
+      "title": "Delete a Webhook endpoint",
+      "description": "Delete a Webhook endpoint and cancel its unsent pending deliveries. Repeat-safe.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "rotateWebhookSecret",
+      "method": "POST",
+      "path": "/webhooks/{webhook_id}/rotate-secret",
+      "title": "Rotate a Webhook endpoint's signing secret",
+      "description": "Generate a fresh `whsec_...` signing secret for the Webhook endpoint. The previous secret remains valid for 24 hours so outbound `webhook-signature` headers carry both `v1,<new>` and `v1,<old>` during rotation.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "testWebhook",
+      "method": "POST",
+      "path": "/webhooks/{webhook_id}/test",
+      "title": "Send a test webhook notification",
+      "description": "Enqueue a signed `webhook.test` delivery to verify your endpoint and signature verification.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "listWebhookDeliveries",
+      "method": "GET",
+      "path": "/webhooks/{webhook_id}/deliveries",
+      "title": "List Webhook deliveries for an endpoint",
+      "description": "Return recent Webhook deliveries and their attempt history for an endpoint, newest first.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "cursor",
+          "in": "query"
+        }
+      ],
+      "body": null
+    },
+    {
+      "name": "replayWebhookDelivery",
+      "method": "POST",
+      "path": "/webhooks/{webhook_id}/deliveries/{delivery_id}/replay",
+      "title": "Replay a Webhook delivery",
+      "description": "Schedule a new delivery attempt for an existing Webhook delivery using the same `delivery_id` and frozen payload body.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "webhook_id": {
+            "type": "string",
+            "pattern": "^wh_ep_[A-Za-z0-9]{8,64}$",
+            "description": "Opaque Webhook endpoint identifier."
+          },
+          "delivery_id": {
+            "type": "string",
+            "pattern": "^wh_[A-Za-z0-9]{8,64}$",
+            "description": "Stable Webhook delivery identifier reused across retries (`webhook-id` header)."
+          }
+        },
+        "required": [
+          "webhook_id",
+          "delivery_id"
+        ]
+      },
+      "parameters": [
+        {
+          "name": "webhook_id",
+          "in": "path"
+        },
+        {
+          "name": "delivery_id",
+          "in": "path"
+        }
+      ],
+      "body": null
+    }
+  ]
+}

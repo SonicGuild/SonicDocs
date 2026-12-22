@@ -1,0 +1,4 @@
+interface:
+  display_name: "SonicDocs"
+  short_description: "Build and run SonicDocs PDF workflows with REST or MCP"
+  default_prompt: "Use $sonicdocs to write a script that extracts invoice fields with page citations from a PDF."

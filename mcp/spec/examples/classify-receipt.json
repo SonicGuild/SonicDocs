@@ -1,0 +1,12 @@
+{
+  "job_id": "job_5c1a9e3f7b2d4a60918e4c6d2f7a8b15",
+  "file_id": "file_8f2c4a7d1e9b3c60a5d7e2f1b4c8a903",
+  "trace_id": "5f0d9a1c7e3b48f2a6c4d8e1b2a7f903",
+  "state": "accepted",
+  "classify": {
+    "context_pages": 2
+  },
+  "links": {
+    "status": "https://api.sonicdocs.ai/v1/jobs/job_5c1a9e3f7b2d4a60918e4c6d2f7a8b15"
+  }
+}

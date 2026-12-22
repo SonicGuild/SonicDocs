@@ -1,0 +1,44 @@
+{
+  "name": "@sonicdocs/mcp",
+  "version": "0.2.0",
+  "description": "Local MCP server for the SonicDocs API",
+  "author": "JobCraft, Inc.",
+  "license": "MIT",
+  "homepage": "https://github.com/SonicGuild/SonicDocs/tree/main/mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SonicGuild/SonicDocs.git",
+    "directory": "mcp"
+  },
+  "bugs": "https://github.com/SonicGuild/SonicDocs/issues",
+  "type": "module",
+  "bin": {
+    "sonicdocs-mcp": "dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.ts",
+    "drift": "node scripts/generate.ts --check",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "compile": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "build": "npm run generate && npm run compile",
+    "pretest": "npm run compile",
+    "test": "vitest run",
+    "check": "npm run drift && npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  }
+}

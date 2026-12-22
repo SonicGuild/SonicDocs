@@ -1,0 +1,15 @@
+{
+  "job_id": "job_3b9e1d7c5a2f4e8091c6d3b7a5e2f104",
+  "file_id": "file_8f2c4a7d1e9b3c60a5d7e2f1b4c8a903",
+  "page_count": 2,
+  "results": {
+    "document.txt": {
+      "media_type": "text/plain",
+      "url": "https://api.sonicdocs.ai/v1/jobs/job_3b9e1d7c5a2f4e8091c6d3b7a5e2f104/results/document.txt"
+    },
+    "document.json": {
+      "media_type": "application/json",
+      "url": "https://api.sonicdocs.ai/v1/jobs/job_3b9e1d7c5a2f4e8091c6d3b7a5e2f104/results/document.json"
+    }
+  }
+}

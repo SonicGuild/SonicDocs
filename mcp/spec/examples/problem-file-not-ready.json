@@ -1,0 +1,7 @@
+{
+  "title": "Conflict",
+  "status": 409,
+  "code": "file_not_ready",
+  "detail": "The file is still being inspected; retry later.",
+  "trace_id": "5f0e3a9c2b7d4e1a8c6b0d2f4e9a7c13"
+}
